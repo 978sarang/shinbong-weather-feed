@@ -173,6 +173,8 @@ def main():
     now_obj = {"at": ms(ncst_base), "temp": float(ncst["T1H"]),
                "code": wmo(cur.get("sky"), ncst.get("PTY", cur.get("pty"))), "day": is_day(now)}
     now_obj["feels"] = feels(now_obj["temp"], ncst.get("WSD"))
+    if ncst.get("REH") not in (None, ""):
+        now_obj["hum"] = round(float(ncst["REH"]))
     if ncst.get("WSD") not in (None, ""):
         now_obj["wind"] = float(ncst["WSD"])
 
