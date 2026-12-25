@@ -57,6 +57,18 @@ def wmo(sky, pty):
     return {1: 0, 3: 2, 4: 3}.get(int(sky or 1), 2)
 
 
+def feels(t, wsd):
+    """기상청 겨울철 체감온도: 기온 10도 이하, 풍속 1.3m/s 이상일 때. 그 밖에는 기온 그대로."""
+    try:
+        v = float(wsd) * 3.6  # m/s -> km/h
+    except (TypeError, ValueError):
+        return t
+    if t > 10 or v < 4.68:
+        return t
+    p = v ** 0.16
+    return round(13.12 + 0.6215 * t - 11.37 * p + 0.3965 * p * t, 1)
+
+
 def is_day(dt):
     return 7 <= dt.hour < 18
 
@@ -160,6 +172,9 @@ def main():
     cur = min(hours.items(), key=lambda kv: abs((kv[0] - now).total_seconds()))[1] if hours else {}
     now_obj = {"at": ms(ncst_base), "temp": float(ncst["T1H"]),
                "code": wmo(cur.get("sky"), ncst.get("PTY", cur.get("pty"))), "day": is_day(now)}
+    now_obj["feels"] = feels(now_obj["temp"], ncst.get("WSD"))
+    if ncst.get("WSD") not in (None, ""):
+        now_obj["wind"] = float(ncst["WSD"])
 
     # 4) 에어코리아 실측 미세먼지
     dust = old.get("dust")
