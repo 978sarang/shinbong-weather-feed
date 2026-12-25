@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "15,45 * * * *"   # 30분마다 (UTC 기준, 실황 자료가 정시+40분에 나오는 것에 맞춤)
   workflow_dispatch: {}        # Actions 탭에서 'Run workflow'로 바로 실행
+  push:                        # 스크립트나 이 파일을 고치면 바로 한 번 실행
+    branches: [main]
+    paths: [fetch.py, .github/workflows/update.yml]
 
 permissions:
   contents: write
