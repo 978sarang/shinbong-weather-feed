@@ -6,6 +6,8 @@
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -28,11 +30,20 @@ def key():
     return urllib.parse.unquote(k)
 
 
-def get(url, params):
+def get(url, params, tries=3):
     q = urllib.parse.urlencode(params)
     req = urllib.request.Request(url + "?" + q, headers={"User-Agent": "shinbong-weather-feed"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        body = r.read().decode("utf-8")
+    # 공공데이터포털은 해외(GitHub) 서버에서 가끔 응답이 늦다: 몇 번 다시 시도
+    for n in range(tries):
+        try:
+            with urllib.request.urlopen(req, timeout=25) as r:
+                body = r.read().decode("utf-8")
+            break
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if n == tries - 1:
+                raise
+            print("다시 시도:", type(e).__name__)
+            time.sleep(5 * (n + 1))
     try:
         return json.loads(body)
     except json.JSONDecodeError:
@@ -102,7 +113,15 @@ def main():
 
     # 1) 초단기실황: 지금 실측 기온 (정시 자료가 40분 뒤 나옴)
     ncst_base = (now - timedelta(minutes=45)).replace(minute=0, second=0, microsecond=0)
-    ncst = {i["category"]: i["obsrValue"] for i in kma("getUltraSrtNcst", ncst_base, 50)}
+    ncst = {}
+    for back in (0, 1):  # 이번 정시가 안 되면 한 시간 전 실황
+        try:
+            b = ncst_base - timedelta(hours=back)
+            ncst = {i["category"]: i["obsrValue"] for i in kma("getUltraSrtNcst", b, 50)}
+            ncst_base = b
+            break
+        except Exception as e:
+            print("초단기실황 실패:", e)
 
     # 2) 초단기예보: 앞으로 6시간 하늘상태 (30분 발표, 45분 뒤 제공)
     uf_base = (now - timedelta(minutes=50))
@@ -139,18 +158,26 @@ def main():
     hours = {}
     for t, d in vil.items():
         if "TMP" in d:
-            hours[t] = {"temp": float(d["TMP"]), "sky": d.get("SKY"), "pty": d.get("PTY")}
+            hours[t] = {"temp": float(d["TMP"]), "sky": d.get("SKY"), "pty": d.get("PTY"), "wsd": d.get("WSD"), "reh": d.get("REH")}
     for t, d in grid.items():
         h = hours.setdefault(t, {})
         if "T1H" in d:
             h["temp"] = float(d["T1H"])
+        for a, b in (("WSD", "wsd"), ("REH", "reh")):
+            if d.get(a) not in (None, ""):
+                h[b] = d[a]
         if "SKY" in d:
             h["sky"] = d["SKY"]
         if "PTY" in d:
             h["pty"] = d["PTY"]
     start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
-    hour_list = [{"at": ms(t), "temp": round(h["temp"], 1), "code": wmo(h.get("sky"), h.get("pty")), "day": is_day(t)}
-                 for t, h in sorted(hours.items()) if t >= start and "temp" in h][:48]
+    def hour_obj(t, h):
+        o = {"at": ms(t), "temp": round(h["temp"], 1), "code": wmo(h.get("sky"), h.get("pty")), "day": is_day(t),
+             "feels": feels(h["temp"], h.get("wsd"))}
+        if h.get("reh") not in (None, ""):
+            o["hum"] = round(float(h["reh"]))
+        return o
+    hour_list = [hour_obj(t, h) for t, h in sorted(hours.items()) if t >= start and "temp" in h][:48]
 
     # 일별: 오늘·내일·모레
     days = []
@@ -169,7 +196,11 @@ def main():
             days.append({"at": ms(midnight), "hi": hi, "lo": lo, "code": code})
 
     # 지금: 실황 기온에 가장 가까운 예보의 하늘상태
-    cur = min(hours.items(), key=lambda kv: abs((kv[0] - now).total_seconds()))[1] if hours else {}
+    cur_t, cur = min(hours.items(), key=lambda kv: abs((kv[0] - now).total_seconds())) if hours else (now, {})
+    if "T1H" not in ncst:  # 실황이 없으면 가장 가까운 시각의 예보로
+        print("실황 없음: 예보 값으로 대신함")
+        ncst = {"T1H": cur["temp"], "WSD": cur.get("wsd"), "REH": cur.get("reh"), "PTY": cur.get("pty")}
+        ncst_base = cur_t
     now_obj = {"at": ms(ncst_base), "temp": float(ncst["T1H"]),
                "code": wmo(cur.get("sky"), ncst.get("PTY", cur.get("pty"))), "day": is_day(now)}
     now_obj["feels"] = feels(now_obj["temp"], ncst.get("WSD"))
