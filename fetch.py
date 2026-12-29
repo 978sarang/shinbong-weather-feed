@@ -30,30 +30,60 @@ def key():
     return urllib.parse.unquote(k)
 
 
-DEADLINE = time.time() + 7 * 60  # 전체 7분 안에 끝냄 (작업 제한 9분)
+DEADLINE = time.time() + float(os.environ.get("FEED_SECONDS", "140"))  # 한 번 실행의 시간 한도
+# 이어받기: 받은 응답을 임시 파일에 모아 두고, 다시 실행하면 받은 것은 건너뛴다 (키는 저장하지 않음)
+CACHE = os.environ.get("FEED_CACHE", "")
+PARTIAL = []  # 이번에 못 받은 것 (응답이 늦거나 끊겨서)
 
 
-def get(url, params, tries=3):
+def net(e):
+    """연결 문제(시간 초과 등)면 True: 다시 시도할 가치가 있음. 자료 없음 같은 응답 오류는 False."""
+    return isinstance(e, (TimeoutError, urllib.error.URLError, ConnectionError, OSError))
+
+
+def _cache():
+    try:
+        with open(CACHE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def get(url, params, tries=2):
     q = urllib.parse.urlencode(params)
+    ck = url + "?" + urllib.parse.urlencode({k: v for k, v in params.items() if k != "serviceKey"})
+    if CACHE:
+        c = _cache()
+        if ck in c:
+            print("이어받기:", ck.split("/")[-1][:60])
+            return c[ck]
     req = urllib.request.Request(url + "?" + q, headers={"User-Agent": "shinbong-weather-feed"})
-    # 공공데이터포털은 해외(GitHub) 서버에서 가끔 응답이 늦다: 몇 번 다시 시도
+    # 공공데이터포털은 해외(GitHub) 서버에서 가끔 응답이 늦다: 다시 시도
     for n in range(tries):
         try:
-            if time.time() > DEADLINE:
+            left = DEADLINE - time.time()
+            if left < 3:
                 raise TimeoutError("시간 초과: 이번 실행은 여기까지")
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with urllib.request.urlopen(req, timeout=min(15, left)) as r:
                 body = r.read().decode("utf-8")
             break
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             if n == tries - 1:
                 raise
             print("다시 시도:", type(e).__name__)
-            time.sleep(5 * (n + 1))
+            time.sleep(3)
     try:
-        return json.loads(body)
+        j = json.loads(body)
     except json.JSONDecodeError:
         # 키 오류 등은 XML로 온다: 키를 지운 앞부분만 로그에 남긴다
         raise RuntimeError("JSON이 아닌 응답: " + body[:200])
+    code = str(j.get("response", {}).get("header", {}).get("resultCode", "00"))
+    if CACHE and code == "00":
+        c = _cache()
+        c[ck] = j
+        with open(CACHE, "w", encoding="utf-8") as f:
+            json.dump(c, f, ensure_ascii=False)
+    return j
 
 
 def kma(op, base, rows=1000):
@@ -127,6 +157,7 @@ def main():
             break
         except Exception as e:
             print("초단기실황 실패:", e)
+            net(e) and PARTIAL.append("실황")
 
     # 2) 초단기예보: 앞으로 6시간 하늘상태 (30분 발표, 45분 뒤 제공)
     uf_base = (now - timedelta(minutes=50))
@@ -137,6 +168,7 @@ def main():
             grid.setdefault(stamp(i), {})[i["category"]] = i["fcstValue"]
     except Exception as e:
         print("초단기예보 실패:", e)
+        net(e) and PARTIAL.append("초단기예보")
 
     # 3) 단기예보: 시간별 3일 + 최고/최저. 오늘 최저·최고는 이른 발표(02시 또는 전날 23시)에만 있다
     late = vilage_base(now)
@@ -156,6 +188,7 @@ def main():
                     vil.setdefault(t, {})[c] = v
         except Exception as e:
             print("단기예보 실패:", base, e)
+            net(e) and PARTIAL.append("단기예보")
     if not vil and not grid:
         raise RuntimeError("기상청 예보를 하나도 받지 못함")
 
@@ -229,12 +262,16 @@ def main():
             print("측정소를 찾지 못함. 경기 측정소 예:", list(items)[:40])
     except Exception as e:
         print("에어코리아 실패:", e)
+        net(e) and PARTIAL.append("미세먼지")
 
     out = {"source": "kma", "updated": now.isoformat(timespec="minutes"), "updatedMs": ms(now),
            "grid": [NX, NY], "now": now_obj, "hours": hour_list, "days": days, "dust": dust}
     with open(OUT, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
     print("저장:", out["updated"], "기온", now_obj["temp"], "미세먼지", dust)
+    if PARTIAL:  # 받은 만큼은 저장했지만, 다시 실행하면 나머지를 이어받는다
+        print("못 받은 것:", ", ".join(dict.fromkeys(PARTIAL)))
+        sys.exit(3)
 
 
 if __name__ == "__main__":

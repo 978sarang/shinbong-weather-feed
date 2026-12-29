@@ -18,13 +18,24 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 9
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: 기상청·에어코리아 자료 받기
         env:
           DATA_GO_KR_KEY: ${{ secrets.DATA_GO_KR_KEY }}
-        run: python3 fetch.py
+          FEED_CACHE: ${{ runner.temp }}/feed_cache.json
+          FEED_SECONDS: "140"
+        # 실패하거나 일부만 받으면 30초 뒤 다시: 받은 것은 이어받고 나머지만 새로 요청 (최대 4번)
+        run: |
+          for i in 1 2 3 4; do
+            echo "== $i번째 시도"
+            if timeout 170 python3 fetch.py; then exit 0; fi
+            [ $i -lt 4 ] && sleep 30
+          done
+          # 끝내 일부를 못 받았어도, 받은 만큼 저장된 파일은 올린다
+          [ -f weather.json ] && exit 0
+          exit 1
       - name: 바뀌었으면 저장
         run: |
           git config user.name "github-actions[bot]"
