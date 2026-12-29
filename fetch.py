@@ -216,9 +216,13 @@ def main():
             o["hum"] = round(float(h["reh"]))
         return o
     hour_list = [hour_obj(t, h) for t, h in sorted(hours.items()) if t >= start and "temp" in h][:48]
+    # 일부만 받아 시간표가 짧아졌으면, 뒷부분은 지난 파일의 예보로 채운다 (잘리지 않게)
+    last = hour_list[-1]["at"] if hour_list else ms(start) - 1
+    hour_list += [h for h in old.get("hours", []) if h.get("at", 0) > last][: 48 - len(hour_list)]
 
     # 일별: 오늘·내일·모레
     days = []
+    old_days = {d.get("at"): d for d in old.get("days", [])}
     for k in range(3):
         d = (now + timedelta(days=k)).date()
         temps = [h["temp"] for t, h in hours.items() if t.date() == d and "temp" in h]
@@ -230,6 +234,12 @@ def main():
         noon = next((h for t, h in sorted(hours.items()) if t.date() == d and t.hour >= 12), daytime[0] if daytime else {})
         code = wmo(None, rain[0]["pty"]) if rain else wmo(noon.get("sky"), 0)
         midnight = datetime(d.year, d.month, d.day, tzinfo=KST)
+        od = old_days.get(ms(midnight))
+        if od:  # 기상청 최고·최저를 이번에 못 받았으면 지난 파일 값을 쓴다
+            if "TMX" not in ex and od.get("hi") is not None:
+                hi = od["hi"] if hi is None else max(hi, od["hi"])
+            if "TMN" not in ex and od.get("lo") is not None:
+                lo = od["lo"] if lo is None else min(lo, od["lo"])
         if hi is not None and lo is not None:
             days.append({"at": ms(midnight), "hi": hi, "lo": lo, "code": code})
 
