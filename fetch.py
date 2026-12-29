@@ -30,13 +30,18 @@ def key():
     return urllib.parse.unquote(k)
 
 
+DEADLINE = time.time() + 7 * 60  # 전체 7분 안에 끝냄 (작업 제한 9분)
+
+
 def get(url, params, tries=3):
     q = urllib.parse.urlencode(params)
     req = urllib.request.Request(url + "?" + q, headers={"User-Agent": "shinbong-weather-feed"})
     # 공공데이터포털은 해외(GitHub) 서버에서 가끔 응답이 늦다: 몇 번 다시 시도
     for n in range(tries):
         try:
-            with urllib.request.urlopen(req, timeout=25) as r:
+            if time.time() > DEADLINE:
+                raise TimeoutError("시간 초과: 이번 실행은 여기까지")
+            with urllib.request.urlopen(req, timeout=20) as r:
                 body = r.read().decode("utf-8")
             break
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
