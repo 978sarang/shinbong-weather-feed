@@ -15,9 +15,10 @@ const KMA = 'https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0/';
 const AIR = 'https://apis.data.go.kr/B552584/ArpltnInforInqireSvc/getCtprvnRltmMesureDnsty';
 const H = 3600000, KST = 9 * H, CHUNK = 8000;
 
-/* ---------- 웹 앱: 저장된 JSON을 돌려줌 ---------- */
+/* ---------- 웹 앱: 저장된 JSON을 돌려줌 (최근 실행 기록 runs 포함) ---------- */
 function doGet() {
-  const text = load_() || JSON.stringify({ source: 'none' });
+  let text = load_() || JSON.stringify({ source: 'none' });
+  try { const o = JSON.parse(text); o.runs = runlog_(); text = JSON.stringify(o); } catch (e) { }
   return ContentService.createTextOutput(text).setMimeType(ContentService.MimeType.JSON);
 }
 
@@ -29,25 +30,43 @@ function setup() {
 }
 
 /* ---------- 갱신 ---------- */
+let DEADLINE = 0; // Apps Script 한 번 실행은 6분까지: 4분 안에 끝내고 받은 만큼 저장
 function update() {
+  const start = Date.now();
+  DEADLINE = start + 4 * 60000;
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(1000)) return; // 앞 실행이 아직 돌고 있음
+  if (!lock.tryLock(1000)) { log_({ s: start, e: Date.now(), r: '앞 실행이 아직 도는 중' }); return; }
+  log_({ s: start, r: '시작' });
+  let note = '';
   try {
     const memo = {}; // 이어받기: 받은 응답은 다시 요청하지 않음
     let out = null, missing = [];
     for (let round = 0; round < 3; round++) { // 늦거나 끊긴 것만 다시 (최대 3번)
       const r = build_(memo);
-      if (r.out) out = r.out;
+      if (r.out) { out = r.out; save_(JSON.stringify(out)); } // 받은 만큼 바로 저장
       missing = r.missing;
-      if (!missing.length) break;
-      Utilities.sleep(20000);
+      if (!missing.length || Date.now() > DEADLINE - 40000) break;
+      Utilities.sleep(15000);
     }
     if (!out) throw new Error('기상청 예보를 하나도 받지 못함 (지난 값 그대로 둠)');
-    save_(JSON.stringify(out));
-    console.log('저장', out.updated, '기온', out.now.temp, missing.length ? '못 받은 것: ' + missing.join(', ') : '');
+    note = '저장' + (missing.length ? ' (못 받은 것: ' + missing.join(', ') + ')' : '');
+    console.log(note, out.updated, '기온', out.now.temp);
+  } catch (e) {
+    note = '실패: ' + String(e).slice(0, 120);
+    throw e;
   } finally {
+    log_({ s: start, e: Date.now(), r: note || '중단' });
     lock.releaseLock();
   }
+}
+
+/* ---------- 실행 기록: 최근 30번 ---------- */
+function runlog_() { try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('runlog') || '[]'); } catch (e) { return []; } }
+function log_(x) {
+  const t = v => v ? Utilities.formatDate(new Date(v), 'Asia/Seoul', 'MM-dd HH:mm:ss') : null;
+  const list = runlog_().filter(r => r.s !== t(x.s));
+  list.unshift({ s: t(x.s), e: t(x.e), r: x.r });
+  PropertiesService.getScriptProperties().setProperty('runlog', JSON.stringify(list.slice(0, 30)));
 }
 
 /* ---------- 저장: 스크립트 속성에 나눠 담기 (한 칸 9KB 제한) ---------- */
@@ -78,6 +97,7 @@ function get_(memo, url, params) {
   const full = mk + '&serviceKey=' + encodeURIComponent(key_());
   let body = null, err = null;
   for (let n = 0; n < 2 && body == null; n++) {
+    if (DEADLINE && Date.now() > DEADLINE) throw new NetError('시간 초과: 이번 실행은 여기까지');
     try {
       const r = UrlFetchApp.fetch(full, { muteHttpExceptions: true, headers: { 'User-Agent': 'shinbong-weather-feed' } });
       if (r.getResponseCode() >= 500) throw new Error('HTTP ' + r.getResponseCode());
